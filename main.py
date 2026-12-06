@@ -1,295 +1,299 @@
 #!/usr/bin/env python3
-"""Draw the cutest puppy: a tiny white puppy with huge brown eyes,
-a red scarf, sitting in a wicker basket in a sunny garden.
-Pure stdlib rasteriser + hand-rolled PNG encoder (no Pillow).
-Writes entry.png to MAKEFUN_OUTPUT_DIR (default /output)."""
+"""Draw the Cutest Puppy (round 3) — a golden puppy in autumn leaves.
 
+A golden retriever puppy sits in a pile of red, orange and yellow autumn
+leaves under a warm autumn sky, with a red ball beside it and leaves
+drifting down. Pure Python standard library only: own rasterizer plus a
+hand-rolled PNG encoder (zlib + CRC). Deterministic output — same bytes
+on every run.
+
+Writes /output/entry.png (or $MAKEFUN_OUTPUT_DIR/entry.png), 1024x1024.
+"""
+import hashlib
 import math
 import os
+import random
 import struct
 import zlib
 
 W = 1024
 H = 1024
-BUF = bytearray(W * H * 3)
+
+# ---------------------------------------------------------------- palette
+SKY_TOP = (255, 222, 168)
+SKY_BOT = (255, 196, 128)
+SUN_GLOW = (255, 244, 190)
+SUN_CORE = (255, 250, 222)
+CLOUD = (255, 247, 232)
+TREE_DARK = (96, 112, 62)
+TREE_MID = (118, 128, 74)
+GROUND_TOP = (172, 166, 96)
+GROUND_BOT = (128, 128, 64)
+SHADOW = (110, 96, 58)
+LEAF_RED = (198, 64, 40)
+LEAF_ORANGE = (224, 120, 40)
+LEAF_YELLOW = (236, 180, 60)
+LEAF_BROWN = (150, 90, 40)
+LEAF_RUSSET = (178, 80, 44)
+PILE_BASE = (150, 88, 38)
+PILE_TOP = (178, 104, 44)
+GOLD = (233, 170, 80)
+GOLD_DARK = (200, 138, 52)
+GOLD_LIGHT = (246, 208, 150)
+EAR = (176, 122, 46)
+EAR_IN = (140, 92, 34)
+CREAM = (250, 220, 170)
+NOSE = (40, 24, 16)
+EYE = (52, 32, 14)
+TONGUE = (238, 128, 138)
+WHITE = (250, 250, 250)
+BALL_RED = (212, 46, 46)
+BLUSH = (240, 170, 140)
+GRASS = (120, 120, 60)
+
+# ---------------------------------------------------------------- raster
+buf = bytearray(W * H * 3)
 
 
-def put(x, y, rgb):
-    """Set one pixel, silently clipping outside the canvas."""
+def setpx(x, y, c):
     if 0 <= x < W and 0 <= y < H:
         i = (y * W + x) * 3
-        BUF[i] = rgb[0]
-        BUF[i + 1] = rgb[1]
-        BUF[i + 2] = rgb[2]
+        buf[i] = c[0]
+        buf[i + 1] = c[1]
+        buf[i + 2] = c[2]
 
 
-def rect(x0, y0, x1, y1, rgb):
-    for y in range(max(0, y0), min(H, y1 + 1)):
-        for x in range(max(0, x0), min(W, x1 + 1)):
-            put(x, y, rgb)
+def fill_circle(cx, cy, r, c):
+    for y in range(max(0, cy - r), min(H, cy + r + 1)):
+        dy = y - cy
+        dx = int(math.sqrt(max(0, r * r - dy * dy)))
+        for x in range(max(0, cx - dx), min(W, cx + dx + 1)):
+            setpx(x, y, c)
 
 
-def ellipse(cx, cy, rx, ry, rgb):
-    """Filled axis-aligned ellipse."""
-    for y in range(int(cy - ry), int(cy + ry) + 1):
-        dy = (y - cy) / ry
-        if abs(dy) > 1.0:
-            continue
-        dx = rx * math.sqrt(1.0 - dy * dy)
-        for x in range(int(cx - dx), int(cx + dx) + 1):
-            put(x, y, rgb)
+def fill_ellipse(cx, cy, rx, ry, c):
+    for y in range(max(0, cy - ry), min(H, cy + ry + 1)):
+        dy = (y - cy) / float(ry)
+        dx = int(rx * math.sqrt(max(0.0, 1.0 - dy * dy)))
+        for x in range(max(0, cx - dx), min(W, cx + dx + 1)):
+            setpx(x, y, c)
 
 
-def circle(cx, cy, r, rgb):
-    ellipse(cx, cy, r, r, rgb)
-
-
-def poly(points, rgb):
-    """Filled polygon via even-odd scanline fill."""
-    if len(points) < 3:
-        return
-    ys = [p[1] for p in points]
-    for y in range(max(0, int(min(ys))), min(H, int(max(ys)) + 1)):
+def fill_poly(pts, c):
+    """Scanline fill for a simple polygon (convex or concave)."""
+    ys = [p[1] for p in pts]
+    y0 = max(0, min(ys))
+    y1 = min(H - 1, max(ys))
+    n = len(pts)
+    for y in range(y0, y1 + 1):
         xs = []
-        n = len(points)
         for i in range(n):
-            x0, y0 = points[i]
-            x1, y1 = points[(i + 1) % n]
-            if (y0 <= y < y1) or (y1 <= y < y0):
-                t = (y - y0) / (y1 - y0)
+            x0, yy0 = pts[i]
+            x1, yy1 = pts[(i + 1) % n]
+            if (yy0 <= y < yy1) or (yy1 <= y < yy0):
+                t = (y - yy0) / float(yy1 - yy0)
                 xs.append(x0 + t * (x1 - x0))
         xs.sort()
-        for k in range(0, len(xs) - 1, 2):
-            for x in range(int(xs[k]), int(xs[k + 1]) + 1):
-                put(x, y, rgb)
+        for i in range(0, len(xs) - 1, 2):
+            xa = max(0, int(math.ceil(xs[i])))
+            xb = min(W - 1, int(math.floor(xs[i + 1])))
+            for x in range(xa, xb + 1):
+                setpx(x, y, c)
 
 
-def rot_ellipse(cx, cy, rx, ry, deg, rgb):
-    """Filled ellipse rotated by deg degrees (sampled as a polygon)."""
-    a = math.radians(deg)
+def ellipse_rot(cx, cy, rx, ry, ang_deg, c):
+    """Filled ellipse rotated by ang_deg, via a 28-gon."""
+    a = math.radians(ang_deg)
     ca, sa = math.cos(a), math.sin(a)
     pts = []
-    for i in range(48):
-        t = 2.0 * math.pi * i / 48.0
+    for k in range(28):
+        t = 2.0 * math.pi * k / 28.0
         ex = rx * math.cos(t)
         ey = ry * math.sin(t)
-        pts.append((cx + ex * ca - ey * sa, cy + ex * sa + ey * ca))
-    poly(pts, rgb)
+        pts.append((int(cx + ex * ca - ey * sa), int(cy + ex * sa + ey * ca)))
+    fill_poly(pts, c)
 
 
-def line(x0, y0, x1, y1, w, rgb):
-    """Thick line drawn as a chain of small circles."""
-    dist = math.hypot(x1 - x0, y1 - y0)
-    steps = max(1, int(dist / 2) + 1)
+def line(x0, y0, x1, y1, c, w=1):
+    """Thick line via Bresenham steps with filled circles."""
+    steps = max(abs(x1 - x0), abs(y1 - y0), 1)
     r = max(1, w // 2)
-    for i in range(steps + 1):
-        t = i / steps
-        circle(int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t), r, rgb)
+    for s in range(steps + 1):
+        t = s / float(steps)
+        fill_circle(int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t), r, c)
 
 
-def outlined_ellipse(cx, cy, rx, ry, rgb, outline, ow=5):
-    """Ellipse with a soft darker outline (outline drawn slightly larger)."""
-    ellipse(cx, cy, rx + ow, ry + ow, outline)
-    ellipse(cx, cy, rx, ry, rgb)
+def bezier(p0, p1, p2, c, r0, r1):
+    """Quadratic bezier stroke with tapering radius."""
+    for s in range(101):
+        t = s / 100.0
+        x = (1 - t) * (1 - t) * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0]
+        y = (1 - t) * (1 - t) * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]
+        r = int(r0 + (r1 - r0) * t)
+        fill_circle(int(x), int(y), max(2, r), c)
 
 
-def outlined_rot_ellipse(cx, cy, rx, ry, deg, rgb, outline, ow=5):
-    rot_ellipse(cx, cy, rx + ow, ry + ow, deg, outline)
-    rot_ellipse(cx, cy, rx, ry, deg, rgb)
+def leaf(cx, cy, size, ang, c):
+    """A small autumn leaf: rotated ellipse + stem."""
+    ellipse_rot(cx, cy, size, max(3, size // 2), ang, c)
+    a = math.radians(ang + 90)
+    line(cx, cy, int(cx + size * math.cos(a)), int(cy + size * math.sin(a)),
+         LEAF_BROWN, 2)
 
 
-def arc(cx, cy, r, a0, a1, w, rgb):
-    """Arc of a circle from angle a0 to a1 (degrees)."""
-    steps = 24
-    for i in range(steps + 1):
-        a = math.radians(a0 + (a1 - a0) * i / steps)
-        x = int(cx + r * math.cos(a))
-        y = int(cy + r * math.sin(a))
-        circle(x, y, max(1, w // 2), rgb)
+def vgrad(y0, y1, c0, c1):
+    for y in range(y0, y1 + 1):
+        t = (y - y0) / float(max(1, y1 - y0))
+        c = tuple(int(c0[i] + (c1[i] - c0[i]) * t) for i in range(3))
+        for x in range(W):
+            setpx(x, y, c)
 
 
-# ---------------------------------------------------------------- colours
-SKY_TOP = (172, 212, 240)
-SKY_BOT = (255, 238, 210)
-SUN = (255, 226, 130)
-SUN_HALO = (255, 240, 180)
-CLOUD = (255, 255, 255)
-GRASS_TOP = (146, 198, 132)
-GRASS_BOT = (108, 172, 104)
-WICKER = (182, 130, 74)
-WICKER_DARK = (140, 96, 48)
-WICKER_LIGHT = (206, 158, 100)
-BASKET_IN = (96, 64, 34)
-WHITE = (255, 252, 247)
-CREAM = (246, 233, 210)
-EAR_INNER = (248, 205, 190)
-OUTLINE = (96, 74, 60)
-EYE_BROWN = (110, 68, 38)
-EYE_DARK = (30, 18, 12)
-NOSE = (228, 110, 122)
-TONGUE = (244, 138, 150)
-BLUSH = (255, 178, 178)
-SCARF = (222, 58, 58)
-SCARF_DARK = (178, 40, 40)
-BLANKET = (248, 172, 188)
-BLANKET_DARK = (232, 140, 162)
-PETAL_PINK = (250, 170, 200)
-PETAL_YELLOW = (252, 220, 120)
-PETAL_WHITE = (255, 255, 255)
-STEM = (90, 150, 90)
-
-
-def sky_and_grass():
-    for y in range(H):
-        t = y / (H - 1)
-        r = int(SKY_TOP[0] + (SKY_BOT[0] - SKY_TOP[0]) * t)
-        g = int(SKY_TOP[1] + (SKY_BOT[1] - SKY_TOP[1]) * t)
-        b = int(SKY_TOP[2] + (SKY_BOT[2] - SKY_TOP[2]) * t)
-        rect(0, y, W - 1, y, (r, g, b))
-    # sun with halo
-    circle(150, 140, 96, SUN_HALO)
-    circle(150, 140, 68, SUN)
-    # clouds
-    for cx, cy, s in ((330, 120, 1.0), (760, 90, 0.8), (880, 210, 0.7)):
-        ellipse(cx, cy, int(90 * s), int(30 * s), CLOUD)
-        ellipse(cx - 55 * s, cy + 12, int(55 * s), int(22 * s), CLOUD)
-        ellipse(cx + 55 * s, cy + 12, int(55 * s), int(22 * s), CLOUD)
-    # grass
-    for y in range(860, H):
-        t = (y - 860) / (H - 1 - 860)
-        r = int(GRASS_TOP[0] + (GRASS_BOT[0] - GRASS_TOP[0]) * t)
-        g = int(GRASS_TOP[1] + (GRASS_BOT[1] - GRASS_TOP[1]) * t)
-        b = int(GRASS_TOP[2] + (GRASS_BOT[2] - GRASS_TOP[2]) * t)
-        rect(0, y, W - 1, y, (r, g, b))
-    # grass blades
-    for bx in range(30, W, 46):
-        line(bx, 872, bx + 8, 852, 3, (120, 180, 110))
-        line(bx + 20, 880, bx + 14, 858, 3, (96, 160, 92))
-
-
-def flower(cx, cy, petal, center):
-    for a in range(5):
-        ang = math.radians(a * 72 - 90)
-        px = cx + int(16 * math.cos(ang))
-        py = cy + int(16 * math.sin(ang))
-        circle(px, py, 11, petal)
-    circle(cx, cy, 8, center)
-
-
-def garden_flowers():
-    for cx, cy, petal in ((90, 920, PETAL_PINK), (200, 960, PETAL_YELLOW),
-                          (900, 930, PETAL_PINK), (960, 980, PETAL_WHITE),
-                          (120, 990, PETAL_WHITE), (830, 985, PETAL_YELLOW),
-                          (330, 905, PETAL_WHITE), (700, 910, PETAL_YELLOW)):
-        line(cx, cy + 8, cx, cy + 46, 4, STEM)
-        flower(cx, cy, petal, (250, 190, 60))
-
-
-def butterfly(cx, cy, wing, body, flap):
-    """Tiny butterfly: two wing pairs as rotated ellipses."""
-    rot_ellipse(cx - 16, cy - 8, 20, 12, -30 * flap, wing)
-    rot_ellipse(cx + 16, cy - 8, 20, 12, 30 * flap, wing)
-    rot_ellipse(cx - 13, cy + 10, 13, 9, -55 * flap, wing)
-    rot_ellipse(cx + 13, cy + 10, 13, 9, 55 * flap, wing)
-    ellipse(cx, cy, 5, 12, body)
-    line(cx - 3, cy - 10, cx - 8, cy - 22, 2, body)
-    line(cx + 3, cy - 10, cx + 8, cy - 22, 2, body)
-
-
-def basket():
-    # body: trapezoid, wider at the top
-    poly([(296, 640), (728, 640), (668, 908), (356, 908)], WICKER)
-    # horizontal weave bands
-    for y in (700, 760, 820, 872):
-        rect(308 + (y - 640) // 6, y, 716 - (y - 640) // 6, y + 14, WICKER_DARK)
-    # vertical weave strips
-    for x in range(330, 700, 52):
-        line(x, 648, x - 18, 900, 10, WICKER_LIGHT)
-    # rim
-    ellipse(512, 642, 236, 36, WICKER_DARK)
-    ellipse(512, 638, 222, 28, WICKER_LIGHT)
-    ellipse(512, 640, 196, 20, BASKET_IN)
-
-
-def blanket():
-    # soft pink blanket draped over the basket rim, scalloped edge
-    pts = [(300, 628), (724, 628), (700, 668), (660, 648), (620, 676),
-           (570, 652), (520, 680), (470, 654), (420, 678), (370, 652),
-           (330, 672)]
-    poly(pts, BLANKET)
-    for x in (380, 470, 560, 650):
-        line(x, 640, x + 6, 672, 4, BLANKET_DARK)
-
-
-def puppy():
-    # ---- ears (floppy, cream, behind the head) ----
-    outlined_rot_ellipse(318, 392, 66, 128, 28, CREAM, OUTLINE)
-    rot_ellipse(322, 400, 38, 92, 28, EAR_INNER)
-    outlined_rot_ellipse(706, 392, 66, 128, -28, CREAM, OUTLINE)
-    rot_ellipse(702, 400, 38, 92, -28, EAR_INNER)
-    # ---- head ----
-    outlined_ellipse(512, 408, 188, 182, WHITE, OUTLINE)
-    ellipse(512, 470, 128, 96, CREAM)  # warm muzzle shading
-    # ---- huge brown eyes ----
-    for ex in (436, 588):
-        outlined_ellipse(ex, 396, 56, 58, WHITE, OUTLINE, 4)
-        circle(ex, 398, 42, EYE_BROWN)
-        circle(ex, 400, 24, EYE_DARK)
-        circle(ex - 14, 382, 13, WHITE)
-        circle(ex + 12, 414, 6, WHITE)
-    # eyebrows
-    arc(436, 330, 34, 200, 340, 6, OUTLINE)
-    arc(588, 330, 34, 200, 340, 6, OUTLINE)
-    # ---- cheeks ----
-    ellipse(372, 500, 36, 22, BLUSH)
-    ellipse(652, 500, 36, 22, BLUSH)
-    # ---- nose, mouth, tongue ----
-    poly([(512, 486), (478, 506), (512, 522), (546, 506)], NOSE)
-    circle(512, 500, 10, NOSE)
-    line(512, 522, 512, 542, 5, OUTLINE)
-    arc(488, 536, 24, 15, 165, 5, OUTLINE)
-    arc(536, 536, 24, 15, 165, 5, OUTLINE)
-    ellipse(512, 566, 26, 34, TONGUE)
-    line(512, 546, 512, 592, 3, (200, 100, 112))
-    # ---- whiskers ----
-    for sx in (-1, 1):
-        line(512 + sx * 60, 500, 512 + sx * 130, 484, 3, (150, 130, 115))
-        line(512 + sx * 60, 516, 512 + sx * 132, 516, 3, (150, 130, 115))
-    # ---- red scarf around the neck ----
-    poly([(352, 566), (672, 566), (690, 616), (334, 616)], SCARF)
-    ellipse(512, 592, 172, 26, SCARF_DARK)
-    poly([(352, 566), (672, 566), (690, 616), (334, 616)], SCARF)
-    # scarf knot + tails hanging over the basket rim
-    circle(640, 606, 26, SCARF_DARK)
-    poly([(628, 620), (664, 622), (676, 716), (640, 722), (622, 700)], SCARF)
-    poly([(606, 622), (636, 624), (646, 700), (612, 706), (600, 668)], SCARF_DARK)
-    # ---- little paws draped over the basket rim ----
-    for px in (392, 632):
-        outlined_ellipse(px, 688, 56, 30, WHITE, OUTLINE, 4)
-        for tx in (-24, 0, 24):
-            line(px + tx, 700, px + tx, 712, 3, (200, 185, 170))
-
-
+# ---------------------------------------------------------------- scene
 def draw():
-    sky_and_grass()
-    garden_flowers()
-    butterfly(180, 250, (255, 170, 60), (60, 40, 30), 1)
-    butterfly(862, 300, (180, 130, 230), (50, 35, 60), -1)
-    basket()
-    blanket()
-    puppy()
+    rng = random.Random(20261206)
+
+    # sky + sun + clouds
+    vgrad(0, 660, SKY_TOP, SKY_BOT)
+    fill_circle(170, 140, 95, SUN_GLOW)
+    fill_circle(170, 140, 60, SUN_CORE)
+    fill_ellipse(700, 120, 120, 34, CLOUD)
+    fill_ellipse(760, 132, 90, 26, CLOUD)
+    fill_ellipse(860, 205, 100, 28, CLOUD)
+    fill_ellipse(350, 92, 90, 24, CLOUD)
+
+    # distant tree line
+    for cx in range(20, 1024, 70):
+        fill_circle(cx, 648, 52, TREE_DARK)
+    for cx in range(55, 1024, 90):
+        fill_circle(cx, 656, 44, TREE_MID)
+    fill_ellipse(512, 680, 560, 34, TREE_DARK)
+
+    # ground
+    vgrad(660, 1023, GROUND_TOP, GROUND_BOT)
+
+    # drifting leaves in the sky
+    palette = [LEAF_RED, LEAF_ORANGE, LEAF_YELLOW, LEAF_RUSSET, LEAF_BROWN]
+    for _ in range(36):
+        lx = rng.randint(50, 970)
+        ly = rng.randint(40, 600)
+        leaf(lx, ly, rng.randint(11, 17), rng.randint(0, 179),
+             palette[rng.randint(0, 4)])
+
+    # leaf pile (mound the puppy sits in)
+    fill_ellipse(512, 900, 330, 105, SHADOW)
+    fill_ellipse(512, 885, 320, 100, PILE_BASE)
+    fill_ellipse(512, 862, 295, 88, PILE_TOP)
+    for _ in range(70):
+        lx = rng.randint(210, 815)
+        ly = rng.randint(800, 950)
+        leaf(lx, ly, rng.randint(10, 18), rng.randint(0, 179),
+             palette[rng.randint(0, 4)])
+
+    # tail, wagging up to the right
+    bezier((640, 780), (730, 720), (800, 690), GOLD_DARK, 26, 13)
+    fill_circle(800, 690, 15, GOLD_LIGHT)
+
+    # body + chest + haunches
+    fill_ellipse(512, 790, 172, 142, GOLD)
+    fill_ellipse(512, 810, 112, 102, GOLD_LIGHT)
+    fill_ellipse(388, 878, 58, 32, GOLD_DARK)
+    fill_ellipse(636, 878, 58, 32, GOLD_DARK)
+
+    # front legs + paws
+    fill_ellipse(462, 872, 34, 62, GOLD)
+    fill_ellipse(562, 872, 34, 62, GOLD)
+    fill_ellipse(462, 922, 38, 24, GOLD_LIGHT)
+    fill_ellipse(562, 922, 38, 24, GOLD_LIGHT)
+    line(452, 916, 452, 936, GOLD_DARK, 2)
+    line(472, 916, 472, 936, GOLD_DARK, 2)
+    line(552, 916, 552, 936, GOLD_DARK, 2)
+    line(572, 916, 572, 936, GOLD_DARK, 2)
+
+    # head
+    fill_circle(512, 480, 165, GOLD)
+    # cheek fluff
+    fill_circle(392, 540, 46, GOLD_LIGHT)
+    fill_circle(632, 540, 46, GOLD_LIGHT)
+    # head tuft
+    fill_poly([(486, 330), (500, 296), (512, 328)], GOLD_DARK)
+    fill_poly([(508, 330), (524, 292), (538, 328)], GOLD_DARK)
+
+    # floppy ears
+    ellipse_rot(362, 480, 56, 112, 18, EAR)
+    ellipse_rot(662, 480, 56, 112, -18, EAR)
+    ellipse_rot(372, 490, 30, 78, 18, EAR_IN)
+    ellipse_rot(652, 490, 30, 78, -18, EAR_IN)
+
+    # eyebrows
+    line(408, 408, 462, 398, GOLD_LIGHT, 7)
+    line(562, 398, 616, 408, GOLD_LIGHT, 7)
+
+    # big eyes with highlights
+    for ex in (445, 579):
+        fill_circle(ex, 455, 37, EYE)
+        fill_circle(ex - 11, 443, 12, WHITE)
+        fill_circle(ex + 12, 468, 5, WHITE)
+
+    # blush
+    fill_ellipse(398, 545, 26, 15, BLUSH)
+    fill_ellipse(626, 545, 26, 15, BLUSH)
+
+    # muzzle + nose + mouth + tongue
+    fill_ellipse(512, 560, 96, 62, GOLD_LIGHT)
+    fill_poly([(478, 520), (546, 520), (530, 552), (512, 560), (494, 552)],
+              NOSE)
+    fill_circle(500, 528, 6, (90, 70, 60))
+    line(512, 560, 512, 580, NOSE, 3)
+    bezier((512, 580), (486, 596), (470, 584), NOSE, 3, 3)
+    bezier((512, 580), (538, 596), (554, 584), NOSE, 3, 3)
+    fill_ellipse(512, 606, 28, 38, TONGUE)
+    line(512, 586, 512, 632, (200, 90, 100), 2)
+
+    # whiskers
+    line(430, 545, 372, 530, CREAM, 2)
+    line(430, 562, 374, 556, CREAM, 2)
+    line(594, 545, 652, 530, CREAM, 2)
+    line(594, 562, 650, 556, CREAM, 2)
+
+    # red ball beside the puppy
+    fill_ellipse(812, 898, 78, 20, SHADOW)
+    fill_circle(812, 830, 70, BALL_RED)
+    bezier((752, 800), (812, 830), (872, 800), WHITE, 12, 12)
+    fill_circle(786, 800, 12, WHITE)
+    fill_circle(778, 786, 6, WHITE)
+
+    # leaves overlapping the puppy's base (sitting IN the pile)
+    for _ in range(16):
+        lx = rng.randint(330, 695)
+        ly = rng.randint(880, 950)
+        leaf(lx, ly, rng.randint(10, 16), rng.randint(0, 179),
+             palette[rng.randint(0, 4)])
+
+    # grass blades along the bottom
+    for _ in range(22):
+        gx = rng.randint(20, 1000)
+        line(gx, 1023, gx + rng.randint(-8, 8), rng.randint(985, 1005),
+             GRASS, 2)
+
+    # big foreground leaves in the corners
+    leaf(70, 985, 24, 30, LEAF_RED)
+    leaf(120, 1000, 20, 120, LEAF_ORANGE)
+    leaf(955, 990, 24, 140, LEAF_YELLOW)
+    leaf(905, 1005, 20, 60, LEAF_RUSSET)
 
 
+# ---------------------------------------------------------------- PNG
 def png_bytes():
     raw = bytearray()
     for y in range(H):
-        raw.append(0)  # filter: none
-        raw += BUF[y * W * 3:(y + 1) * W * 3]
+        raw.append(0)
+        raw += buf[y * W * 3:(y + 1) * W * 3]
     comp = zlib.compress(bytes(raw), 9)
 
-    def chunk(typ, data):
-        out = struct.pack(">I", len(data)) + typ + data
-        out += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
+    def chunk(tag, data):
+        out = struct.pack(">I", len(data)) + tag + data
+        out += struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
         return out
 
     ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
@@ -300,20 +304,14 @@ def png_bytes():
 def main():
     draw()
     data = png_bytes()
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "entry.png")
+    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, "entry.png")
     with open(path, "wb") as f:
         f.write(data)
     os.chmod(path, 0o644)
-    # read-back verification: the written file must be a valid 1024x1024 PNG
-    with open(path, "rb") as f:
-        head = f.read(33)
-    assert head[:8] == b"\x89PNG\r\n\x1a\n", "bad PNG signature"
-    w, h = struct.unpack(">II", head[16:24])
-    assert (w, h) == (1024, 1024), "wrong dimensions %sx%s" % (w, h)
-    assert os.path.getsize(path) == len(data), "size mismatch on read-back"
-    print("verified %s (%d bytes, 1024x1024)" % (path, len(data)))
+    print("wrote %s %d bytes sha256=%s"
+          % (path, len(data), hashlib.sha256(data).hexdigest()))
 
 
 if __name__ == "__main__":
